@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mandelbox Scale 2 Viewer</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gl-matrix/2.8.1/gl-matrix-min.js"></script>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #000;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #eee;
+        }
+
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #ui-container {
+            position: absolute;
+            top: 10px;
+            right: 10px;
+            width: 300px;
+            background: rgba(20, 20, 20, 0.8);
+            backdrop-filter: blur(5px);
+            border-radius: 8px;
+            padding: 10px;
+            max-height: 90vh;
+            overflow-y: auto;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            transition: transform 0.3s ease;
+        }
+
+        #ui-container.collapsed {
+            transform: translateX(calc(100% + 20px));
+        }
+
+        #ui-toggle {
+            position: absolute;
+            top: 10px;
+            right: 320px;
+            width: 40px;
+            height: 40px;
+            background: rgba(20, 20, 20, 0.8);
+            border-radius: 8px;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            z-index: 100;
+        }
+
+        #ui-toggle:hover {
+            background: rgba(40, 40, 40, 0.9);
+        }
+
+        .group-header {
+            font-weight: bold;
+            cursor: pointer;
+            padding: 8px;
+            background: rgba(255, 255, 255, 0.05);
+            margin-top: 5px;
+            border-radius: 4px;
+            user-select: none;
+            display: flex;
+            justify-content: space-between;
+        }
+
+        .group-content {
+            display: none;
+            padding: 5px;
+        }
+
+        .group-content.open {
+            display: block;
+        }
+
+        .control-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 5px;
+            font-size: 12px;
+        }
+
+        input[type="number"] {
+            width: 60px;
+            background: #333;
+            border: 1px solid #555;
+            color: white;
+            padding: 2px;
+            border-radius: 3px;
+        }
+
+        input[type="color"] {
+            border: none;
+            width: 30px;
+            height: 20px;
+            cursor: pointer;
+            background: none;
+        }
+
+        button {
+            width: 100%;
+            padding: 8px;
+            margin-top: 5px;
+            background: #444;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background 0.2s;
+        }
+
+        button:hover {
+            background: #555;
+        }
+
+        .info-panel {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            pointer-events: none;
+            font-family: monospace;
+            text-shadow: 1px 1px 2px black;
+        }
+
+        ::-webkit-scrollbar {
+            width: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: rgba(0, 0, 0, 0.3);
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #555;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body>
+    <canvas id="glcanvas"></canvas>
+    <div class="info-panel" id="info-panel">
+        FPS: <span id="fps">0</span><br>
+        Pos: <span id="cam-pos">0, 0, 0</span>
+    </div>
+    <div id="ui-toggle">☰</div>
+    <div id="ui-container">
+        <div style="text-align: center; margin-bottom: 10px; font-weight: bold; font-size: 1.2em;">Settings</div>
+        <div id="controls"></div>
+        <div style="margin-top: 10px; border-top: 1px solid #444; padding-top: 10px;">
+            <button id="btn-save-loc">Save Location</button>
+            <div id="saved-locs" style="margin-top: 5px;"></div>
+            <button id="btn-save-pal">Save Palette</button>
+            <div id="saved-pals" style="margin-top: 5px;"></div>
+            <button id="btn-reset" style="background: #622;">Reset to Defaults</button>
+        </div>
+    </div>
+
+    <!-- SHADERS -->
+    <script id="vs" type="x-shader/x-vertex">#version 300 es
+        in vec4 position;
+        void main() { gl_Position = position; }
+    </script>
+
+    <script id="fs" type="x-shader/x-fragment">#version 300 es
+        precision highp float;
+        out vec4 fragColor;
+        
+        uniform vec2 u_resolution;
+        uniform vec3 u_camPos;
+        uniform vec4 u_camRot; // Quaternion
+        uniform float u_fov;
+        
+        // Mandelbox Params
+        uniform int u_maxSteps;
+        uniform float u_hitThreshold;
+        uniform int u_minIterations;
+        uniform int u_maxIterations;
+        uniform float u_scale;
+        uniform float u_minRad2;
+        uniform float u_fixedRad2;
+        uniform float u_foldingLimit;
+        
+        // Lighting
+        uniform float u_lightPower;
+        uniform float u_lightFalloff;
+        uniform float u_diffuseMin;
+        uniform float u_distance;
+        uniform float u_highBeam;
+        uniform vec3 u_lightColor;
+        uniform vec3 u_ambientColor;
+        uniform float u_ambientStepPower;
+        uniform float u_ambientTightPower;
+        uniform vec3 u_specularColor;
+        uniform float u_specularPower;
+        uniform float u_specularMult;
+        uniform float u_specularThreshold;
+        
+        // Coloring
+        uniform vec3 u_color1; // Low iter
+
+
+        void sphereFold(inout vec3 z, inout float dz) {
+            float r2 = dot(z,z);
+            if (r2 < u_minRad2) { 
+                float temp = (u_fixedRad2 / u_minRad2);
+                z *= temp; dz *= temp;
+            } else if (r2 < u_fixedRad2) { 
+                float temp = (u_fixedRad2 / r2);
+                z *= temp; dz *= temp;
+            }
+        }
+
+        void boxFold(inout vec3 z, inout float dz) {
+            z = clamp(z, -u_foldingLimit, u_foldingLimit) * 2.0 - z;
+        }
+
+        // Simple DE for normals without trap overhead
+        float DE(vec3 z, int iters) {
+            vec3 offset = z;
+            float dr = 1.0;
+            for (int n = 0; n < iters; n++) {
+                boxFold(z, dr);
+                sphereFold(z, dr);
+                z = u_scale * z + offset;
+                dr = dr * abs(u_scale) + 1.0;
+            }
+            return length(z) / abs(dr);
+        }
+
+        vec3 calcNormal(vec3 p, int iters, float t) {
+            float eps = max(0.001 * t, 0.0000003); // Finite difference epsilon
+            vec2 e = vec2(eps, 0.0);
+            return normalize(vec3(
+                DE(p + e.xyy, iters) - DE(p - e.xyy, iters),
+                DE(p + e.yxy, iters) - DE(p - e.yxy, iters),
+                DE(p + e.yyx, iters) - DE(p - e.yyx, iters)
+            ));
+        }
+
+        // Quaternion rotation
+        vec3 rotateVector(vec3 v, vec4 q) {
+            return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+        }
+
+        void main() {
+            vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution.xy) / u_resolution.y;
+            // fragColor = vec4(uv, 0.0, 1.0);
+            // return;
+            // Camera Ray
+            vec3 ro = u_camPos;
+            vec3 rd = normalize(vec3(uv, -1.0 / tan(radians(u_fov) / 2.0)));
+            rd = rotateVector(rd, u_camRot);
+            
+            float t = 0.0;
+            int steps = 0;
+            float d = 0.0;
+            float tight = 0.0;
+            vec3 p = vec3(0.0);
+            int iterations = u_maxIterations;
+            float minThreshold = 0.00000002;
+            
+            for (int i = 0; i < 300; i++) {
+                p = ro + t * rd;
+                iterations = min(int(round(-0.602 * log2(max(t, 0.00000001)))) + u_minIterations, u_maxIterations);
+                d = DE(p, iterations);
+                if (d < max(minThreshold, u_hitThreshold * (t+d))) break;
+                t += d;
+                tight += pow(t / d, 1.0);
+                steps = i;
+                if (t > 10000.0) break; // Far clip
+            }
+            
+            if (d < max(minThreshold, u_hitThreshold * (t+d))) {
+                vec3 color = vec3(0.0);
+
+                float light = pow(10.0 * u_distance / t, u_lightFalloff) * (u_lightPower + (u_highBeam / (1.0 + exp(20.0 * length(uv) - 8.0))));
+                vec3 n = calcNormal(p, iterations, t);
+                float dotprod = dot(n, -rd);
+
+                // Diffuse
+                float diffuse = light;
+                diffuse *= max(dotprod, u_diffuseMin);
+                diffuse *= exp(-u_ambientStepPower * float(steps));
+                diffuse *= exp(-u_ambientTightPower * tight);
+                // diffuse *= exp(-2.0 * t); // fog
+                color += mix(u_ambientColor, u_color1, diffuse);
+
+                // Specular
+                float specular = pow(max(dotprod, 0.0), u_specularPower);
+                color += u_specularMult * u_specularColor * specular * light;
+
+                // Channel bleeding
+                float leak = length(clamp(color - 1.0, 0.0, 1000.0)) / 3.0;
+                color += leak;
+                
+                fragColor = vec4(color, 1.0);
+            } else {
+                fragColor = vec4(u_ambientColor, 1.0);
+            }
+
+            return;
+        }
+    </script>
+
+
+    <script>
+        // --- CONFIG & STATE ---
+        const defaultConfig = {
+            fov: 90, maxSteps: 300, hitThreshold: 0.00015, minIterations: 21, maxIterations: 27, velocityMult: 2,
+            minRad2: 0.0, fixedRad2: 1.0, foldingLimit: 1.0, scale: 2.0,
+            lightPower: 3.1, lightFalloff: 2.0, diffuseMin: 0.2,
+            color1: "#ffaa00",
+            specularColor: "#ffaa00", specularPower: 16, specularThreshold: 0.0, specularMult: 1.0,
+            ambientColor: "#000000", ambientStepPower: 0, ambientTightPower: 0.000005,
+            inertia: 0.01, inertiaDecay: 0.01,
+            flightMode: false,
+        };
+
+        let config = { ...defaultConfig };
+
+        // Palette System Globals
+        const lightingKeys = [
+            'lightPower', 'lightFalloff', 'diffuseMin', 'color1',
+            'ambientColor', 'ambientStepPower', 'ambientTightPower',
+            'specularColor', 'specularMult', 'specularPower', 'specularThreshold'
+        ];
+        let activePaletteId = 'default';
+        let customPalette = {};
+        lightingKeys.forEach(k => customPalette[k] = config[k]);
+        let paletteCooldown = 0;
+
+        // Location System Globals
+        let activeLocationId = 'default';
+        let customLocation = { pos: vec3.fromValues(0, 0, 19), rot: quat.create() };
+        let locationCooldown = 0;
+
+        let saveCooldown = 0;
+
+        // --- WEBGL SETUP ---
+        const canvas = document.getElementById('glcanvas');
+        const gl = canvas.getContext('webgl2', { antialias: false });
+
+        if (!gl) alert("WebGL2 not supported");
+
+        // Extensions
+        if (!gl.getExtension("EXT_color_buffer_float")) alert("EXT_color_buffer_float not supported");
+        gl.getExtension("OES_texture_float_linear");
+
+        function createShader(gl, type, source) {
+            const shader = gl.createShader(type);
+            gl.shaderSource(shader, source);
+            gl.compileShader(shader);
+            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+                console.error(gl.getShaderInfoLog(shader));
+                gl.deleteShader(shader);
+                return null;
+            }
+            return shader;
+        }
+
+        function createProgram(gl, vsSrc, fsSrc) {
+            const program = gl.createProgram();
+            gl.attachShader(program, createShader(gl, gl.VERTEX_SHADER, vsSrc));
+            gl.attachShader(program, createShader(gl, gl.FRAGMENT_SHADER, fsSrc));
+            gl.linkProgram(program);
+            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                console.error(gl.getProgramInfoLog(program));
+                return null;
+            }
+            return program;
+        }
+
+        const vsSrc = document.getElementById('vs').text.trim();
+
+        // Programs
+        const progScene = createProgram(gl, vsSrc, document.getElementById('fs').text.trim());
+        // const progAdapt = createProgram(gl, vsSrc, document.getElementById('fs-adapt').text.trim());
+        // const progComp = createProgram(gl, vsSrc, document.getElementById('fs-composite').text.trim());
+
+        // Quad VBO
+        const positionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+
+        // FBOs
+        let sceneFBO = null;
+        let sceneTex = null;
+        let lumFBOs = [], lumTexs = [];
+        let lumSize = 1;
+
+        function initFBOs() {
+            // Scene FBO (RGBA32F)
+            if (sceneTex) gl.deleteTexture(sceneTex);
+            if (sceneFBO) gl.deleteFramebuffer(sceneFBO);
+
+            sceneTex = gl.createTexture();
+            gl.bindTexture(gl.TEXTURE_2D, sceneTex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, canvas.width, canvas.height, 0, gl.RGBA, gl.FLOAT, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+            sceneFBO = gl.createFramebuffer();
+            gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFBO);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, sceneTex, 0);
+
+            // Luminance Ping-Pong (1x1 R16F)
+            if (lumFBOs.length === 0) {
+                for (let i = 0; i < 2; i++) {
+                    let tex = gl.createTexture();
+                    gl.bindTexture(gl.TEXTURE_2D, tex);
+                    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 1, 1, 0, gl.RED, gl.FLOAT, null);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+                    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+                    lumTexs.push(tex);
+
+                    let fbo = gl.createFramebuffer();
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+                    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+                    lumFBOs.push(fbo);
+                }
+            }
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+
+        // Ping pong index
+        let lumPingPong = 0;
+
+        const positionLoc = gl.getAttribLocation(progScene, 'position');
+        gl.enableVertexAttribArray(positionLoc);
+        gl.vertexAttribPointer(positionLoc, 2, gl.FLOAT, false, 0, 0);
+
+        // --- CAMERA & PHYSICS ---
+        const cam = {
+            pos: vec3.fromValues(0, 0, 19),
+            rot: quat.create(),
+            vel: vec3.create(),
+            rotVel: vec3.create() // Pitch, Yaw, Roll velocity
+        };
+
+        const keys = {};
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        // Mouse State
+        const mouse = { x: 0, y: 0, dx: 0, dy: 0, down: false };
+        canvas.addEventListener('mousedown', () => { mouse.down = true; canvas.requestPointerLock(); });
+        document.addEventListener('mouseup', () => mouse.down = false);
+        document.addEventListener('mousemove', e => {
+            if (document.pointerLockElement === canvas) {
+                mouse.dx += e.movementX;
+                mouse.dy += e.movementY;
+            }
+        });
+
+        let dist = 0;
+        let highBeam = 0;
+
+        // CPU-side DE for collision (Simplified)
+        // CPU-side DE for collision (Simplified)
+        function DE_CPU(p) {
+            let z = vec3.clone(p);
+            let dr = 1.0;
+            for (let i = 0; i < 25; i++) {
+                // Box Fold
+                let cx = Math.max(-config.foldingLimit, Math.min(config.foldingLimit, z[0]));
+                let cy = Math.max(-config.foldingLimit, Math.min(config.foldingLimit, z[1]));
+                let cz = Math.max(-config.foldingLimit, Math.min(config.foldingLimit, z[2]));
+                z[0] = cx * 2.0 - z[0];
+                z[1] = cy * 2.0 - z[1];
+                z[2] = cz * 2.0 - z[2];
+
+                // Sphere Fold
+                let r2 = z[0] * z[0] + z[1] * z[1] + z[2] * z[2];
+                if (r2 < config.minRad2) {
+                    let temp = config.fixedRad2 / config.minRad2;
+                    vec3.scale(z, z, temp);
+                    dr *= temp;
+                } else if (r2 < config.fixedRad2) {
+                    let temp = config.fixedRad2 / r2;
+                    vec3.scale(z, z, temp);
+                    dr *= temp;
+                }
+
+                // Scale
+                vec3.scale(z, z, config.scale);
+                vec3.add(z, z, p);
+                dr = dr * Math.abs(config.scale) + 1.0;
+            }
+            return vec3.length(z) / Math.abs(dr);
+        }
+
+        function applyDeadzone(value) {
+            const deadzone = 0.15;
+            if (Math.abs(value) < deadzone) return 0;
+            return Math.sign(value) * (Math.abs(value) - deadzone) / (1 - deadzone);
+        }
+
+        function updatePhysics(dt) {
+            const speed = 5.0 * dt * config.velocityMult;
+            const rotSpeed = 1.5 * dt;
+
+            let isManualMovement = false;
+
+            // Input Vector
+            let move = vec3.create();
+            let rot = vec3.create(); // Pitch, Yaw, Roll
+            vec3.scale(cam.vel, cam.vel, 0);
+
+            let gp = null;
+            // Gamepad
+            navigator.getGamepads().forEach(pad => {
+                if (pad) {
+                    gp = pad;
+                }
+            });
+
+            // Analog Inputs
+            let lx = 0, ly = 0, rx = 0, ry = 0;
+            let lt = 0, rt = 0;
+
+            if (gp) {
+                lx = applyDeadzone(gp.axes[0]);
+                ly = applyDeadzone(gp.axes[1]);
+                rx = applyDeadzone(gp.axes[2]);
+                ry = applyDeadzone(gp.axes[3]);
+                // lt = applyDeadzone(gp.axes[4]);
+                // rt = applyDeadzone(gp.axes[5]);
+                lt = gp.buttons[7].value;
+                rt = gp.buttons[6].value;
+                console.log(gp);
+
+                if (gp.buttons[8].pressed) {
+                    location.reload();
+                }
+
+                if (saveCooldown > 0) saveCooldown -= dt;
+                if (gp.buttons[9].pressed && saveCooldown <= 0) {
+                    saveLocation();
+                    saveCooldown = 1.0; // 1 second debounce
+                }
+
+                // if (gp.buttons[4].pressed) {
+                //     config.velocityMult = 3;
+                // } else {
+                //     config.velocityMult = 1;
+                // }
+
+                // if (gp.buttons[5].pressed) {
+                //     config.lightPower = 0;
+                //     highBeam = 5;
+                // } else {
+                //     config.lightPower = 1;
+                //     highBeam = 0;
+                // }
+            }
+
+            if (config.flightMode) {
+                // FLIGHT MODE
+                if (keys['KeyW']) rot[0] -= 1;
+                if (keys['KeyS']) rot[0] += 1;
+                rot[0] += ly;
+
+                if (keys['KeyA']) rot[2] += 1;
+                if (keys['KeyD']) rot[2] -= 1;
+                rot[2] -= lx;
+
+                if (keys['KeyQ']) rot[1] -= 1;
+                if (keys['KeyE']) rot[1] += 1;
+
+
+                // Throttle
+                let throttle = 0;
+                if (keys['ShiftLeft']) throttle += 1;
+                if (keys['ControlLeft']) throttle -= 1;
+                throttle += rt - lt;
+
+                let qRot = quat.create();
+                quat.rotateX(qRot, qRot, rot[0] * rotSpeed);
+                quat.rotateY(qRot, qRot, rot[1] * rotSpeed);
+                quat.rotateZ(qRot, qRot, rot[2] * rotSpeed);
+                quat.multiply(cam.rot, cam.rot, qRot);
+
+                let fwd = vec3.fromValues(0, 0, -1);
+                vec3.transformQuat(fwd, fwd, cam.rot);
+                vec3.scaleAndAdd(cam.vel, cam.vel, fwd, throttle * speed);
+
+                quat.normalize(cam.rot, cam.rot);
+                vec3.scale(cam.vel, cam.vel, config.inertiaDecay);
+
+                let currentSpeed = vec3.length(cam.vel);
+                if (currentSpeed > 0) {
+                    dist = DE_CPU(cam.pos);
+                    vec3.normalize(cam.vel, cam.vel);
+                    vec3.scale(cam.vel, cam.vel, dist * 0.25);
+                    vec3.add(cam.pos, cam.pos, cam.vel);
+                }
+
+            } else {
+                // FREE LOOK
+                if (keys['KeyA']) move[0] -= 1;
+                if (keys['KeyD']) move[0] += 1;
+                move[0] += lx;
+
+                if (keys['KeyW']) move[2] -= 1;
+                if (keys['KeyS']) move[2] += 1;
+                move[2] += ly;
+
+                if (keys['ShiftLeft']) move[1] += 1;
+                if (keys['ControlLeft']) move[1] -= 1;
+                if (gp) {
+                    if (gp.buttons[0].pressed) move[1] += 1;
+                    if (gp.buttons[1].pressed) move[1] -= 1;
+                }
+
+                rot[1] -= mouse.dx * 0.002;
+                rot[0] -= mouse.dy * 0.002;
+                mouse.dx = 0; mouse.dy = 0;
+
+                rot[1] -= rx * 0.05;
+                rot[0] -= ry * 0.05;
+
+                if (keys['KeyQ']) rot[2] += 0.1;
+                if (keys['KeyE']) rot[2] -= 0.1;
+                rot[2] += (rt - lt) * 0.05;
+
+                let qRot = quat.create();
+                quat.rotateX(qRot, qRot, rot[0]);
+                quat.rotateY(qRot, qRot, rot[1]);
+                quat.rotateZ(qRot, qRot, rot[2]);
+                quat.multiply(cam.rot, cam.rot, qRot);
+
+                quat.normalize(cam.rot, cam.rot);
+
+                dist = DE_CPU(cam.pos);
+
+                let moveVec = vec3.create();
+                vec3.transformQuat(moveVec, move, cam.rot);
+                vec3.scaleAndAdd(cam.vel, cam.vel, moveVec, Math.max(0.0000003, Math.min(0.5, config.velocityMult * dist * 0.35)));
+
+                vec3.add(cam.pos, cam.pos, cam.vel);
+
+                // let currentSpeed = vec3.length(cam.vel);
+
+                // if (currentSpeed > 0) {
+
+                //     vec3.normalize(cam.vel, cam.vel);
+                //     vec3.scale(cam.vel, cam.vel, dist * 0.25);
+
+                // }
+            }
+
+
+            // let minDist = 0.001;
+            // let safeThreshold = Math.min(0.005, currentSpeed * 0.5) + minDist;
+            // let newPos = vec3.create();
+            // vec3.add(newPos, cam.pos, cam.vel);
+
+            // let dist = DE_CPU(newPos);
+            // console.log("dist: ", dist, "safeThreshold: ", safeThreshold);
+            // if (dist < safeThreshold) {
+            //     console.log("SLOW DOWN");
+            //     vec3.scale(cam.vel, cam.vel, Math.max(0, (dist - minDist) / safeThreshold));
+            // }
+            // vec3.add(cam.pos, cam.pos, cam.vel);
+            // Track Manual Movement for Custom Location
+            if (activeLocationId !== 'custom') {
+                // Check if any input caused movement
+                if (vec3.length(move) > 0 || vec3.length(rot) > 0 || (gp && (Math.abs(lx) > 0 || Math.abs(ly) > 0 || Math.abs(rx) > 0 || Math.abs(ry) > 0 || Math.abs(lt) > 0 || Math.abs(rt) > 0))) {
+                    isManualMovement = true;
+                }
+                if (mouse.down || keys['KeyW'] || keys['KeyS'] || keys['KeyA'] || keys['KeyD'] || keys['KeyQ'] || keys['KeyE']) {
+                    isManualMovement = true;
+                }
+            }
+
+            if (isManualMovement) {
+                activeLocationId = 'custom';
+                // We update customLocation continuously when in custom mode or switching to it
+                if (typeof renderLocs === 'function') renderLocs();
+            }
+
+            if (activeLocationId === 'custom') {
+                vec3.copy(customLocation.pos, cam.pos);
+                quat.copy(customLocation.rot, cam.rot);
+            }
+
+            // Palette Switching
+            if (gp) {
+                if (paletteCooldown > 0) paletteCooldown -= dt;
+
+                let switchDir = 0;
+                if (gp.buttons[12].pressed) switchDir = -1; // Up
+                if (gp.buttons[13].pressed) switchDir = 1; // Down
+
+                if (switchDir !== 0 && paletteCooldown <= 0) {
+                    paletteCooldown = 0.3; // Debounce
+
+                    // Get current list logic
+                    // List: Default -> Saved[0]...Saved[N] -> Custom
+                    const pals = JSON.parse(localStorage.getItem('mandelbox_pals') || '[]');
+                    const total = 1 + pals.length + 1;
+
+                    let currentIndex = 0;
+                    if (activePaletteId === 'default') currentIndex = 0;
+                    else if (activePaletteId === 'custom') currentIndex = total - 1;
+                    else if (activePaletteId.startsWith('saved-')) {
+                        currentIndex = 1 + parseInt(activePaletteId.split('-')[1]);
+                    }
+
+                    let nextIndex = (currentIndex + switchDir + total) % total;
+
+                    // Apply next
+                    if (nextIndex === 0) {
+                        const defPal = {};
+                        lightingKeys.forEach(k => defPal[k] = defaultConfig[k]);
+                        applyPalette(defPal);
+                        activePaletteId = 'default';
+                    } else if (nextIndex === total - 1) {
+                        applyPalette(customPalette);
+                        activePaletteId = 'custom';
+                    } else {
+                        const savedIndex = nextIndex - 1;
+                        applyPalette(pals[savedIndex]);
+                        activePaletteId = `saved-${savedIndex}`;
+                    }
+                    renderPals();
+                }
+            }
+
+            // Location Switching
+            if (gp) {
+                if (locationCooldown > 0) locationCooldown -= dt;
+
+                let switchDir = 0;
+                if (gp.buttons[14].pressed) switchDir = -1; // Left
+                if (gp.buttons[15].pressed) switchDir = 1; // Right
+
+                if (switchDir !== 0 && locationCooldown <= 0) {
+                    locationCooldown = 0.3; // Debounce
+
+                    const locs = JSON.parse(localStorage.getItem('mandelbox_locs') || '[]');
+                    const total = 1 + locs.length + 1; // Default + Saved + Custom
+
+                    let currentIndex = 0;
+                    if (activeLocationId === 'default') currentIndex = 0;
+                    else if (activeLocationId === 'custom') currentIndex = total - 1;
+                    else if (activeLocationId.startsWith('saved-')) {
+                        currentIndex = 1 + parseInt(activeLocationId.split('-')[1]);
+                    }
+
+                    let nextIndex = (currentIndex + switchDir + total) % total;
+
+                    // Apply next
+                    if (nextIndex === 0) {
+                        // Default Location
+                        cam.pos = vec3.fromValues(0, 0, 19);
+                        cam.rot = quat.create();
+                        cam.vel = vec3.create();
+                        cam.rotVel = vec3.create();
+                        activeLocationId = 'default';
+                    } else if (nextIndex === total - 1) {
+                        // Custom Location
+                        vec3.copy(cam.pos, customLocation.pos);
+                        quat.copy(cam.rot, customLocation.rot);
+                        cam.vel = vec3.create();
+                        cam.rotVel = vec3.create();
+                        activeLocationId = 'custom';
+                    } else {
+                        // Saved Location
+                        const savedIndex = nextIndex - 1;
+                        const l = locs[savedIndex];
+                        cam.pos = vec3.fromValues(...l.pos);
+                        cam.rot = vec4.fromValues(...l.rot);
+                        cam.vel = vec3.create();
+                        cam.rotVel = vec3.create();
+                        activeLocationId = `saved-${savedIndex}`;
+                    }
+                    renderLocs();
+                }
+            }
+
+        }
+
+        // Resize
+        if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
+            canvas.width = canvas.clientWidth;
+            canvas.height = canvas.clientHeight;
+            initFBOs(); // Re-init FBOs on resize
+        }
+
+        if (!sceneFBO) initFBOs();
+
+        // setInterval(() => {
+        //     updatePhysics(0.017);
+        // }, 17);
+
+        // setInterval(() => {
+        //     gl.viewport(0, 0, canvas.width, canvas.height);
+        //     gl.useProgram(progScene);
+
+        //     gl.uniform2f(gl.getUniformLocation(progScene, "u_resolution"), canvas.width, canvas.height);
+        //     gl.uniform3fv(gl.getUniformLocation(progScene, "u_camPos"), cam.pos);
+        //     gl.uniform4fv(gl.getUniformLocation(progScene, "u_camRot"), cam.rot);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_fov"), config.fov);
+
+        //     gl.uniform1i(gl.getUniformLocation(progScene, "u_maxSteps"), config.maxSteps);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_hitThreshold"), config.hitThreshold);
+        //     gl.uniform1i(gl.getUniformLocation(progScene, "u_minIterations"), config.minIterations);
+        //     gl.uniform1i(gl.getUniformLocation(progScene, "u_maxIterations"), config.maxIterations);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_scale"), config.scale);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_minRad2"), config.minRad2);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_fixedRad2"), config.fixedRad2);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_foldingLimit"), config.foldingLimit);
+
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_lightPower"), config.lightPower);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_lightFalloff"), config.lightFalloff);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_diffuseMin"), config.diffuseMin);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_distance"), dist);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_highBeam"), highBeam);
+        //     gl.uniform3fv(gl.getUniformLocation(progScene, "u_ambientColor"), hexToRgb(config.ambientColor));
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_ambientStepPower"), config.ambientStepPower);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_ambientTightPower"), config.ambientTightPower);
+        //     gl.uniform3fv(gl.getUniformLocation(progScene, "u_specularColor"), hexToRgb(config.specularColor));
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_specularPower"), config.specularPower);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_specularMult"), config.specularMult);
+        //     gl.uniform1f(gl.getUniformLocation(progScene, "u_specularThreshold"), config.specularThreshold);
+
+        //     gl.uniform3fv(gl.getUniformLocation(progScene, "u_color1"), hexToRgb(config.color1));
+        // }, 3000);
+
+        let fps = 0;
+        // --- RENDER LOOP ---
+        let lastTime = 0;
+        function render(time) {
+            const dt = (time - lastTime) / 1000;
+            lastTime = time;
+
+            fps = 0.98 * fps + 0.02 / dt;
+
+            updatePhysics(dt);
+
+            // Update Info
+            document.getElementById('fps').textContent = Math.round(fps);
+            document.getElementById('cam-pos').textContent = `${cam.pos[0].toFixed(7)}, ${cam.pos[1].toFixed(7)}, ${cam.pos[2].toFixed(7)}`;
+
+            // --- PASS 1: Scene (HDR) ---
+            // gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFBO);
+            gl.viewport(0, 0, canvas.width, canvas.height);
+            gl.useProgram(progScene);
+
+            // Uniforms
+            gl.uniform2f(gl.getUniformLocation(progScene, "u_resolution"), canvas.width, canvas.height);
+            gl.uniform3fv(gl.getUniformLocation(progScene, "u_camPos"), cam.pos);
+            gl.uniform4fv(gl.getUniformLocation(progScene, "u_camRot"), cam.rot);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_fov"), config.fov);
+
+            gl.uniform1i(gl.getUniformLocation(progScene, "u_maxSteps"), config.maxSteps);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_hitThreshold"), config.hitThreshold);
+            gl.uniform1i(gl.getUniformLocation(progScene, "u_minIterations"), config.minIterations);
+            gl.uniform1i(gl.getUniformLocation(progScene, "u_maxIterations"), config.maxIterations);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_scale"), config.scale);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_minRad2"), config.minRad2);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_fixedRad2"), config.fixedRad2);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_foldingLimit"), config.foldingLimit);
+
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_lightPower"), config.lightPower);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_lightFalloff"), config.lightFalloff);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_diffuseMin"), config.diffuseMin);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_distance"), dist);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_highBeam"), highBeam);
+            gl.uniform3fv(gl.getUniformLocation(progScene, "u_ambientColor"), hexToRgb(config.ambientColor));
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_ambientStepPower"), config.ambientStepPower);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_ambientTightPower"), config.ambientTightPower);
+            gl.uniform3fv(gl.getUniformLocation(progScene, "u_specularColor"), hexToRgb(config.specularColor));
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_specularPower"), config.specularPower);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_specularMult"), config.specularMult);
+            gl.uniform1f(gl.getUniformLocation(progScene, "u_specularThreshold"), config.specularThreshold);
+
+            gl.uniform3fv(gl.getUniformLocation(progScene, "u_color1"), hexToRgb(config.color1));
+
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+            requestAnimationFrame(render);
+        }
+
+
+        function hexToRgb(hex) {
+            const r = parseInt(hex.substr(1, 2), 16) / 255;
+            const g = parseInt(hex.substr(3, 2), 16) / 255;
+            const b = parseInt(hex.substr(5, 2), 16) / 255;
+            return [r, g, b];
+        }
+
+        // --- UI GENERATION ---
+        const uiSchema = {
+            "Camera": [
+                { key: "fov", type: "number", step: 1 },
+                // { key: "flightMode", type: "checkbox", label: "Flight Mode" },
+                { key: "velocityMult", type: "number", step: 0.1 },
+                // { key: "inertia", type: "number", step: 0.01 },
+                // { key: "inertiaDecay", type: "number", step: 0.01 }
+            ],
+            "Fractal": [
+                { key: "minIterations", type: "number", step: 1 },
+                { key: "maxIterations", type: "number", step: 1 },
+                { key: "scale", type: "number", step: 0.01 },
+                { key: "minRad2", type: "number", step: 0.01 },
+                { key: "fixedRad2", type: "number", step: 0.01 },
+                { key: "foldingLimit", type: "number", step: 0.01 },
+                { key: "maxSteps", type: "number", step: 10 },
+                { key: "hitThreshold", type: "number", step: 0.00001 }
+            ],
+            "Lighting": [
+                { key: "lightPower", type: "number", step: 0.1 },
+                { key: "lightFalloff", type: "number", step: 0.1 },
+                { key: "diffuseMin", type: "number", step: 0.1 },
+                { key: "color1", type: "color" },
+                { key: "ambientColor", type: "color" },
+                { key: "ambientStepPower", type: "number", step: 0.001 },
+                { key: "ambientTightPower", type: "number", step: 0.000001 },
+                { key: "specularColor", type: "color" },
+                { key: "specularMult", type: "number", step: 0.1 },
+                // { key: "specularPower", type: "number", step: 1 },
+                // { key: "specularThreshold", type: "number", step: 0.01 }
+            ]
+        };
+
+        const controlsDiv = document.getElementById('controls');
+
+        function updateUI() {
+            controlsDiv.innerHTML = '';
+            for (const [group, items] of Object.entries(uiSchema)) {
+                const header = document.createElement('div');
+                header.className = 'group-header';
+                header.innerHTML = `<span>${group}</span> <span>▼</span>`;
+                const content = document.createElement('div');
+                content.className = 'group-content';
+
+                header.onclick = () => {
+                    content.classList.toggle('open');
+                    header.children[1].innerText = content.classList.contains('open') ? '▲' : '▼';
+                };
+
+                items.forEach(item => {
+                    const row = document.createElement('div');
+                    row.className = 'control-row';
+                    const label = document.createElement('span');
+                    label.innerText = item.label || item.key;
+
+                    let input;
+                    if (item.type === 'checkbox') {
+                        input = document.createElement('input');
+                        input.type = 'checkbox';
+                        input.checked = config[item.key];
+                        input.onchange = e => {
+                            config[item.key] = e.target.checked;
+                            handleConfigChange(item.key);
+                        };
+                    } else {
+                        input = document.createElement('input');
+                        input.type = item.type;
+                        input.value = config[item.key];
+                        if (item.step) input.step = item.step;
+                        input.oninput = e => {
+                            config[item.key] = item.type === 'number' ? parseFloat(e.target.value) : e.target.value;
+                            handleConfigChange(item.key);
+                        };
+                    }
+
+                    row.appendChild(label);
+                    row.appendChild(input);
+                    content.appendChild(row);
+                });
+
+                controlsDiv.appendChild(header);
+                controlsDiv.appendChild(content);
+            }
+        }
+
+        function handleConfigChange(key) {
+            if (lightingKeys.includes(key)) {
+                customPalette[key] = config[key];
+                if (activePaletteId !== 'custom') {
+                    activePaletteId = 'custom';
+                    if (typeof renderPals === 'function') renderPals();
+                }
+            }
+        }
+
+        // --- LOCAL STORAGE ---
+        function loadSettings() {
+            const saved = localStorage.getItem('mandelbox_settings');
+            if (saved) {
+                const parsed = JSON.parse(saved);
+                Object.assign(config, parsed);
+                // Sync custom palette
+                lightingKeys.forEach(k => customPalette[k] = config[k]);
+                activePaletteId = 'custom';
+            }
+            updateUI();
+        }
+
+        // Save Settings
+        setInterval(() => {
+            // localStorage.setItem('mandelbox_settings', JSON.stringify(config));
+        }, 2000);
+        loadSettings();
+
+        // Locations
+        // locList already declared above? No, wait. 
+        // It seems I duplicated it in the previous step's output block by accident or the tool did?
+        // Let's just fix it.
+        const locList = document.getElementById('saved-locs');
+        function renderLocs() {
+            locList.innerHTML = '';
+            const locs = JSON.parse(localStorage.getItem('mandelbox_locs') || '[]');
+
+            // Render Default
+            const btnDef = document.createElement('div');
+            btnDef.style.display = 'flex';
+            btnDef.style.alignItems = 'center';
+            btnDef.style.margin = '2px 0';
+            btnDef.style.padding = '4px';
+            btnDef.style.cursor = 'pointer';
+            btnDef.style.background = activeLocationId === 'default' ? '#666' : '#333';
+            btnDef.innerHTML = `<span style="flex-grow:1">Default</span>`;
+            btnDef.onclick = () => {
+                cam.pos = vec3.fromValues(0, 0, 19);
+                cam.rot = quat.create();
+                cam.vel = vec3.create();
+                cam.rotVel = vec3.create();
+                activeLocationId = 'default';
+                renderLocs();
+            };
+            locList.appendChild(btnDef);
+
+            // Render Saved
+            locs.forEach((l, i) => {
+                const row = document.createElement('div');
+                row.style.display = 'flex';
+                row.style.alignItems = 'center';
+                row.style.margin = '2px 0';
+                row.style.background = activeLocationId === `saved-${i}` ? '#666' : '#333';
+
+                const btn = document.createElement('div');
+                btn.style.flexGrow = '1';
+                btn.style.padding = '4px';
+                btn.style.cursor = 'pointer';
+                btn.innerText = l.name || `Location ${i + 1}`;
+                btn.onclick = () => {
+                    cam.pos = vec3.fromValues(...l.pos);
+                    cam.rot = vec4.fromValues(...l.rot);
+                    cam.vel = vec3.create();
+                    cam.rotVel = vec3.create();
+                    activeLocationId = `saved-${i}`;
+                    renderLocs();
+                };
+
+                const renameBtn = document.createElement('button');
+                renameBtn.innerText = '✎';
+                renameBtn.style.width = '24px';
+                renameBtn.style.marginLeft = '5px';
+                renameBtn.style.background = '#444';
+                renameBtn.style.border = 'none';
+                renameBtn.style.color = 'white';
+                renameBtn.style.cursor = 'pointer';
+                renameBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    const newName = prompt("Rename location:", l.name || `Location ${i + 1}`);
+                    if (newName) {
+                        l.name = newName;
+                        localStorage.setItem('mandelbox_locs', JSON.stringify(locs));
+                        renderLocs();
+                    }
+                };
+
+                const del = document.createElement('button');
+                del.innerText = 'x';
+                del.style.width = '24px';
+                del.style.marginLeft = '5px';
+                del.style.background = '#822';
+                del.style.border = 'none';
+                del.style.color = 'white';
+                del.style.cursor = 'pointer';
+                del.onclick = (e) => {
+                    e.stopPropagation();
+                    if (confirm('Delete location?')) {
+                        locs.splice(i, 1);
+                        localStorage.setItem('mandelbox_locs', JSON.stringify(locs));
+                        if (activeLocationId === `saved-${i}`) activeLocationId = 'default';
+                        renderLocs();
+                    }
+                };
+
+                row.appendChild(btn);
+                row.appendChild(renameBtn);
+                row.appendChild(del);
+                locList.appendChild(row);
+            });
+
+            // Render Custom
+            const btnCust = document.createElement('div');
+            btnCust.style.display = 'flex';
+            btnCust.style.alignItems = 'center';
+            btnCust.style.margin = '2px 0';
+            btnCust.style.padding = '4px';
+            btnCust.style.cursor = 'pointer';
+            btnCust.style.background = activeLocationId === 'custom' ? '#666' : '#333';
+            btnCust.innerHTML = `<span style="flex-grow:1">Custom</span>`;
+            btnCust.onclick = () => {
+                vec3.copy(cam.pos, customLocation.pos);
+                quat.copy(cam.rot, customLocation.rot);
+                cam.vel = vec3.create();
+                cam.rotVel = vec3.create();
+                activeLocationId = 'custom';
+                renderLocs();
+            };
+            locList.appendChild(btnCust);
+        }
+
+
+        function saveLocation() {
+            const locs = JSON.parse(localStorage.getItem('mandelbox_locs') || '[]');
+            const name = `Location ${locs.length + 1}`;
+            locs.push({ pos: [...cam.pos], rot: [...cam.rot], name: name });
+            localStorage.setItem('mandelbox_locs', JSON.stringify(locs));
+            activeLocationId = `saved-${locs.length - 1}`;
+            renderLocs();
+        }
+
+        document.getElementById('btn-save-loc').onclick = saveLocation;
+        renderLocs();
+
+        // Palettes
+        // lightingKeys, customPalette, activePaletteId defined at top
+
+        // Helper to extract palette from config
+        function getCurrentPalette() {
+            const p = {};
+            lightingKeys.forEach(k => p[k] = config[k]);
+            return p;
+        }
+
+        const palList = document.getElementById('saved-pals');
+
+        function applyPalette(p) {
+            Object.assign(config, p);
+            // Also update custom palette if we want editing to start from here? 
+            // If we switch to a palette, and then edit, we edit 'Custom'. 
+            // So we should copy valid palette values to customPalette immediately?
+            // "The custom palette is whatever the lighting settings were the last time they were manually adjusted."
+            // This implies Custom preserves its OWN state until overwritten by manual adjustments?
+            // Let's assume Custom just holds the last "loose" edits. 
+            // If I load Default, config matches Default. customPalette remains what it was? 
+            // Or does customPalette become a copy of Default?
+            // "The custom palette is whatever the lighting settings were the last time they were manually adjusted."
+            // If I am on Default and tweak a value, that new state becomes Custom.
+            // So switching *to* Custom should restore the last 'dirty' state.
+
+            updateUI(); // This updates inputs
+        }
+
+
+
+        function renderPals() {
+            palList.innerHTML = '';
+            const pals = JSON.parse(localStorage.getItem('mandelbox_pals') || '[]');
+
+            const totalItems = 1 + pals.length + 1; // Default + Saved + Custom
+            // We need a stable index for the UI highlighting.
+            // Let's track `activePaletteId`.
+            // IDs: 'default', 'custom', 'saved-0', 'saved-1'...
+
+            // Render Default
+            const btnDef = document.createElement('div');
+            btnDef.style.display = 'flex';
+            btnDef.style.alignItems = 'center';
+            btnDef.style.margin = '2px 0';
+            btnDef.style.padding = '4px';
+            btnDef.style.cursor = 'pointer';
+            btnDef.style.background = activePaletteId === 'default' ? '#666' : '#333';
+            btnDef.innerHTML = `<span style="flex-grow:1">Default</span>`;
+            btnDef.onclick = () => {
+                const defPal = {};
+                lightingKeys.forEach(k => defPal[k] = defaultConfig[k]);
+                applyPalette(defPal);
+                activePaletteId = 'default';
+                renderPals();
+            };
+            palList.appendChild(btnDef);
+
+            // Render Saved
+            pals.forEach((p, i) => {
+                const row = document.createElement('div');
+                row.style.display = 'flex';
+                row.style.alignItems = 'center';
+                row.style.margin = '2px 0';
+                row.style.background = activePaletteId === `saved-${i}` ? '#666' : '#333';
+
+                const btn = document.createElement('div');
+                btn.style.flexGrow = '1';
+                btn.style.padding = '4px';
+                btn.style.cursor = 'pointer';
+                btn.innerText = p.name || `Palette ${i + 1}`;
+                btn.onclick = () => {
+                    applyPalette(p);
+                    activePaletteId = `saved-${i}`;
+                    renderPals();
+                };
+
+                const renameBtn = document.createElement('button');
+                renameBtn.innerText = '✎';
+                renameBtn.style.width = '24px';
+                renameBtn.style.marginLeft = '5px';
+                renameBtn.style.background = '#444';
+                renameBtn.style.border = 'none';
+                renameBtn.style.color = 'white';
+                renameBtn.style.cursor = 'pointer';
+                renameBtn.onclick = (e) => {
+                    e.stopPropagation();
+                    const newName = prompt("Rename palette:", p.name || `Palette ${i + 1}`);
+                    if (newName) {
+                        p.name = newName;
+                        localStorage.setItem('mandelbox_pals', JSON.stringify(pals));
+                        renderPals();
+                    }
+                };
+
+                const del = document.createElement('button');
+                del.innerText = 'x';
+                del.style.width = '24px';
+                del.style.marginLeft = '5px';
+                del.style.background = '#822';
+                del.style.border = 'none';
+                del.style.color = 'white';
+                del.style.cursor = 'pointer';
+                del.onclick = (e) => {
+                    e.stopPropagation();
+                    if (confirm('Delete palette?')) {
+                        pals.splice(i, 1);
+                        localStorage.setItem('mandelbox_pals', JSON.stringify(pals));
+                        if (activePaletteId === `saved-${i}`) activePaletteId = 'default'; // fallback
+                        // Adjust if we deleted a previous one?
+                        // Just re-render everything, simpler.
+                        // Ideally we try to keep selection stable if possible.
+                        renderPals();
+                    }
+                };
+
+                row.appendChild(btn);
+                row.appendChild(renameBtn);
+                row.appendChild(del);
+                palList.appendChild(row);
+            });
+
+            // Render Custom
+            const btnCust = document.createElement('div');
+            btnCust.style.display = 'flex';
+            btnCust.style.alignItems = 'center';
+            btnCust.style.margin = '2px 0';
+            btnCust.style.padding = '4px';
+            btnCust.style.cursor = 'pointer';
+            btnCust.style.background = activePaletteId === 'custom' ? '#666' : '#333';
+            btnCust.innerHTML = `<span style="flex-grow:1">Custom</span>`;
+            btnCust.onclick = () => {
+                applyPalette(customPalette);
+                activePaletteId = 'custom';
+                renderPals();
+            };
+            palList.appendChild(btnCust);
+        }
+
+        // activePaletteId defined at top
+
+        document.getElementById('btn-save-pal').onclick = () => {
+            const pals = JSON.parse(localStorage.getItem('mandelbox_pals') || '[]');
+            const pal = getCurrentPalette();
+            pal.name = `Palette ${pals.length + 1}`;
+            pals.push(pal);
+            localStorage.setItem('mandelbox_pals', JSON.stringify(pals));
+            activePaletteId = `saved-${pals.length - 1}`;
+            renderPals();
+        };
+        renderPals();
+
+        document.getElementById('btn-reset').onclick = () => {
+            if (confirm("Reset all settings?")) {
+                Object.assign(config, defaultConfig);
+                localStorage.removeItem('mandelbox_settings');
+                location.reload();
+            }
+        };
+
+        // UI Toggle
+        const uiContainer = document.getElementById('ui-container');
+        document.getElementById('ui-toggle').onclick = () => {
+            uiContainer.classList.toggle('collapsed');
+        };
+
+        requestAnimationFrame(render);
+
+    </script>
+</body>
+
+</html>
