@@ -1,0 +1,7 @@
+services:
+  web:
+    image: ghcr.io/erjohns3/fractal:latest
+    pull_policy: always
+    ports:
+      - "80:80"
+    restart: unless-stopped

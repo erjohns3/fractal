@@ -1,0 +1,7 @@
+services:
+  web:
+    build:
+      target: dev
+    image: fractal:dev
+    volumes:
+      - ./mandelbox.html:/usr/share/nginx/html/mandelbox.html:ro
