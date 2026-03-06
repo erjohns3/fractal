@@ -4,7 +4,20 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+    (function () {
+      const host = location.hostname;
+      const parts = host.split(".");
+      const baseDomain = parts.length >= 2 ? parts.slice(-2).join(".") : host;
+      const s = document.createElement("script");
+      s.defer = true;
+      s.dataset.domain = host;
+      s.src = `https://analytics.${baseDomain}/js/script.js`;
+      document.head.appendChild(s);
+    })();
+    </script>
     <title>Mandelbox Scale 2 Viewer</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/gl-matrix/2.8.1/gl-matrix-min.js"></script>
     <style>
         body {
@@ -318,10 +331,10 @@
         const defaultConfig = {
             fov: 90, maxSteps: 300, hitThreshold: 0.00015, minIterations: 21, maxIterations: 27, velocityMult: 2,
             minRad2: 0.0, fixedRad2: 1.0, foldingLimit: 1.0, scale: 2.0,
-            lightPower: 3.1, lightFalloff: 2.0, diffuseMin: 0.2,
-            color1: "#ffaa00",
-            specularColor: "#ffaa00", specularPower: 16, specularThreshold: 0.0, specularMult: 1.0,
-            ambientColor: "#000000", ambientStepPower: 0, ambientTightPower: 0.000005,
+            lightPower: 2.5, lightFalloff: 0, diffuseMin: 0.5,
+            color1: "#ff9500",
+            specularColor: "#ff9500", specularPower: 16, specularThreshold: 0.0, specularMult: 0,
+            ambientColor: "#330000", ambientStepPower: 0.018, ambientTightPower: 0,
             inertia: 0.01, inertiaDecay: 0.01,
             flightMode: false,
         };
